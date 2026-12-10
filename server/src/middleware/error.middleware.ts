@@ -1,55 +1,18 @@
-import type { NextFunction, Request, Response } from 'express'
+import type { ErrorRequestHandler } from 'express'
 import { StockUploadError } from '../stock-upload/errors.js'
-
-interface HttpError extends Error {
-  status?: number
-}
-
-export function errorHandler(
-  error: HttpError,
-  _request: Request,
-  response: Response,
-  _next: NextFunction,
-): void {
+export const errorHandler: ErrorRequestHandler = (error: Error & { status?: number; code?: string }, _req, res, _next) => {
   if (error instanceof StockUploadError) {
-    response.status(error.status).json({
-      error: {
-        code: error.code,
-        message: error.message,
-        details: error.details,
-      },
-    })
-    return
+    res.status(error.status).json({ error: {
+      code: error.code, message: error.message, details: error.details,
+      ...(error.requestId ? { requestId: error.requestId } : {}),
+      outcomeUnknown: error.outcomeUnknown,
+      persistenceConfirmed: error.outcomeUnknown ? null : false,
+    } })
+  } else if (error.code === 'LIMIT_FILE_SIZE') {
+    res.status(413).json({ error: { code: 'FILE_TOO_LARGE', message: 'File exceeds the server upload limit. Select a smaller file.', details: [] } })
+  } else if (error.message?.startsWith('Missing required environment') || error.message?.includes('configuration') || error.message?.includes('URLs must') || error.message?.includes('STOCK_UPLOAD_URL')) {
+    res.status(503).json({ error: { code: 'SERVER_CONFIGURATION_ERROR', message: 'Ask the API owner to check server configuration.', details: [] } })
+  } else {
+    res.status(error.status && error.status < 500 ? error.status : 500).json({ error: { code: 'REQUEST_FAILED', message: 'The request could not be processed.', details: [] } })
   }
-
-  if (error.message?.includes('Missing required environment variable')) {
-    response.status(500).json({
-      error: {
-        code: 'SERVER_CONFIGURATION_ERROR',
-        message: error.message,
-        details: [],
-      },
-    })
-    return
-  }
-
-  if (error.message?.includes('File too large')) {
-    response.status(413).json({
-      error: {
-        code: 'FILE_TOO_LARGE',
-        message: 'The uploaded file exceeds the configured upload limit.',
-        details: [],
-      },
-    })
-    return
-  }
-
-  const status = error.status ?? 500
-  response.status(status).json({
-    error: {
-      code: 'INTERNAL_SERVER_ERROR',
-      message: status >= 500 ? 'Internal server error' : error.message,
-      details: [],
-    },
-  })
 }

@@ -1,84 +1,46 @@
 import { getAccessToken, clearCachedToken } from './auth.js'
 import { getServerConfig } from './config.js'
 import { StockUploadError } from './errors.js'
-import type { StockUploadRequest } from './types.js'
-
-async function sapRequest(endpointUrl: string, payload: StockUploadRequest, isWrite: boolean): Promise<unknown> {
-  let token = await getAccessToken()
-
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), isWrite ? 120_000 : 60_000)
-
-    try {
-      const response = await fetch(endpointUrl, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'application/json;IEEE754Compatible=true',
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      })
-
-      const text = await response.text()
-      let body: unknown = {}
-      try {
-        body = text ? JSON.parse(text) : {}
-      } catch {
-        body = { message: text }
-      }
-
-      if (response.status === 401 && attempt === 0) {
-        clearCachedToken()
-        token = await getAccessToken(true)
-        continue
-      }
-
-      if (response.status === 502 && isWrite) {
-        throw new StockUploadError(502, 'WRITE_RECONCILIATION_REQUIRED', 'The write request returned 502. Stop and reconcile the result with the SAP API owner; the stock may have been processed.', [{ code: 'WRITE_RECONCILIATION_REQUIRED', message: 'Timeout or 502 means reconciliation is required.', sapDetails: body }])
-      }
-
-      if (response.status === 401) {
-        throw new StockUploadError(401, 'SAP_AUTH_FAILED', 'SAP authentication failed. Authorized access is required.', [{ code: 'SAP_AUTH_FAILED', message: 'OAuth authentication or SAP authorization failed.', sapDetails: body }])
-      }
-      if (response.status === 403) {
-        throw new StockUploadError(403, 'SAP_ACCESS_DENIED', 'Authorized SAP access is required.', [{ code: 'SAP_ACCESS_DENIED', message: 'The SAP service denied access.', sapDetails: body }])
-      }
-      if (response.status === 409) {
-        throw new StockUploadError(409, 'SAP_CONFLICT', 'SAP reported a duplicate or unresolved request.', [{ code: 'SAP_CONFLICT', message: 'A duplicate or unresolved SAP request was detected.', sapDetails: body }])
-      }
-      if (!response.ok) {
-        throw new StockUploadError(response.status, 'SAP_VALIDATION_FAILED', 'SAP rejected or could not process the request.', [{ code: 'SAP_RESPONSE_ERROR', message: 'The SAP service returned an error.', sapDetails: body }])
-      }
-
-      return body
-    } catch (error) {
-      if (error instanceof StockUploadError) throw error
-      if (error instanceof Error && error.name === 'AbortError') {
-        if (isWrite) {
-          throw new StockUploadError(504, 'WRITE_RECONCILIATION_REQUIRED', 'The write request timed out. Stop and reconcile the result with the SAP API owner; timeout does not mean the stock was not processed.', [{ code: 'WRITE_RECONCILIATION_REQUIRED', message: 'A write timeout requires reconciliation.', }])
-        }
-        throw new StockUploadError(504, 'SAP_VALIDATION_TIMEOUT', 'The SAP validation request timed out.')
-      }
-      throw new StockUploadError(502, 'SAP_NETWORK_ERROR', 'The SAP service could not be reached.')
-    } finally {
-      clearTimeout(timeout)
+import { record } from './contract.js'
+import type { StockUploadRequest, ValidationDetail } from './types.js'
+const prewrite = new Set(['STOCK_UPLOAD_POSTER_REQUIRED', 'POSTING_NOT_APPROVED', 'EXPLICIT_POST_REQUIRED', 'INVALID_POSTING_REQUEST', 'ERP_MODE_NOT_QUALIFIED', 'WAREHOUSE_NOT_QUALIFIED', 'HU_PROFILE_NOT_QUALIFIED', 'STOCK_PROFILE_NOT_QUALIFIED', 'POSTING_SCOPE_NOT_SUPPORTED', 'BACKEND_PREFLIGHT_NOT_CONFIRMED'])
+async function sapRequest(endpoint: string, payload?: StockUploadRequest, isWrite = false, preparedToken?: string): Promise<unknown> {
+  // Acquire/renew before dispatch. Never replay any write, including after 401.
+  const token = preparedToken ?? await getAccessToken()
+  try {
+    const response = await fetch(endpoint, {
+      method: payload ? 'POST' : 'GET', redirect: 'error',
+      headers: { Authorization: 'Bearer ' + token, Accept: 'application/json;IEEE754Compatible=true', ...(payload ? { 'Content-Type': 'application/json' } : {}) },
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
+      signal: AbortSignal.timeout(isWrite ? 120000 : 60000),
+    })
+    const text = await response.text()
+    let data: unknown
+    try { data = JSON.parse(text) } catch { data = {} }
+    if (!response.ok) {
+      if (response.status === 401) clearCachedToken() // Next independently authorized operation obtains a new token; no retry here.
+      const raw = record(record(data).error ?? data)
+      const code = typeof raw.code === 'string' ? raw.code.slice(0, 100) : 'CAP_RESPONSE_ERROR'
+      const details: ValidationDetail[] = Array.isArray(raw.details) ? raw.details.slice(0, 100).map(d => {
+        const item = record(d)
+        return { code: String(item.code ?? 'CAP_ERROR').slice(0, 100), message: String(item.message ?? 'CAP request rejected').slice(0, 2000) }
+      }) : []
+      const unknown = isWrite && (response.status >= 500 || details.some(d => d.code === 'DO_NOT_RETRY') || (!prewrite.has(code) && ![401, 403].includes(response.status)))
+      throw new StockUploadError(response.status, code,
+        typeof raw.message === 'string' ? raw.message.slice(0, 2000) : 'CAP rejected the request. Check access or validation.',
+        details, payload?.request.requestId, unknown)
     }
+    return data
+  } catch (e) {
+    if (e instanceof StockUploadError) throw e
+    throw new StockUploadError(502, isWrite ? 'WRITE_RECONCILIATION_REQUIRED' : 'CAP_NETWORK_ERROR',
+      isWrite ? 'Outcome uncertain. Do not retry. Read this request UUID and reconcile in SAP.' : 'CAP validation could not be reached. No stock write was sent.',
+      [], payload?.request.requestId, isWrite)
   }
-
-  throw new StockUploadError(401, 'SAP_AUTH_FAILED', 'SAP authentication failed after token renewal.')
 }
-
-export function validateUpload(payload: StockUploadRequest): Promise<unknown> {
-  return sapRequest(getServerConfig().validateUploadUrl, payload, false)
-}
-
-export function validateUploadInSap(payload: StockUploadRequest): Promise<unknown> {
-  return sapRequest(getServerConfig().validateUploadInSapUrl, payload, false)
-}
-
-export function uploadInitialStock(payload: StockUploadRequest): Promise<unknown> {
-  return sapRequest(getServerConfig().stockUploadUrl, payload, true)
+export function validateUpload(payload: StockUploadRequest): Promise<unknown> { return sapRequest(getServerConfig().validateUploadUrl, payload) }
+export function validateUploadInSap(payload: StockUploadRequest): Promise<unknown> { return sapRequest(getServerConfig().validateUploadInSapUrl, payload) }
+export function uploadInitialStock(payload: StockUploadRequest, preparedToken: string): Promise<unknown> { return sapRequest(getServerConfig().stockUploadUrl, payload, true, preparedToken) }
+export function readUploadOutcome(requestId: string): Promise<unknown> {
+  return sapRequest(getServerConfig().outcomeUrl + '(requestId=' + requestId + ')')
 }

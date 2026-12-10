@@ -29,6 +29,7 @@ export interface HandlingUnit {
 export interface StockUploadRequest {
   request: {
     warehouse: string
+    requestId?: string
     mode: 'VALIDATE' | 'POST'
     erpPostingMode: 'POST_TO_ERP' | 'EWM_ONLY'
     postingDate: string
@@ -47,7 +48,6 @@ export interface ValidationDetail {
   message: string
   sourceRow?: string
   field?: string
-  sapDetails?: unknown
 }
 
 export interface ParsingResult {

@@ -9,19 +9,19 @@ import { getAccessToken, clearCachedToken } from './auth.js'
 import { getServerConfig } from './config.js'
 
 const validRows = [
-  { __sourceRow: '1', POSTYPE: '1', HUIDENT: '001', TOPHUIDENT: '001', HUTYP: '0001', LGPLA: '0010-1015', PMAT: 'CARTON' },
-  { __sourceRow: '2', POSTYPE: '4', HUIDENT: '001', MATNR: '00182', QUAN: '5', UNIT: 'LB', CAT: 'F2', OWNER: 'BP1111', OWNER_ROLE: 'BP', ENTITELED: 'BP1111', ENTITLED_ROLE: 'BP', GR_DATE: '2026-11-30', GR_TIME: '10:00:00' },
-  { __sourceRow: '3', POSTYPE: '4', HUIDENT: '001', MATNR: '00182', QUAN: '10', UNIT: 'LB', CAT: 'F2', OWNER: 'BP1111', OWNER_ROLE: 'BP', ENTITELED: 'BP1111', ENTITLED_ROLE: 'BP', GR_DATE: '2026-11-30', GR_TIME: '10:00:00' },
+  { __sourceRow: '1', POSTYPE: '1', HUIDENT: '001', TOPHUIDENT: '001', HUTYP: '0001', LGPLA: 'BIN-A', PMAT: 'CARTON' },
+  { __sourceRow: '2', POSTYPE: '4', HUIDENT: '001', MATNR: '00042', QUAN: '5', UNIT: 'LB', CAT: 'F2', OWNER: 'DEMO_OWNER', OWNER_ROLE: 'BP', ENTITELED: 'DEMO_OWNER', ENTITLED_ROLE: 'BP', GR_DATE: '2026-01-01', GR_TIME: '10:00:00' },
+  { __sourceRow: '3', POSTYPE: '4', HUIDENT: '001', MATNR: '00042', QUAN: '10', UNIT: 'LB', CAT: 'F2', OWNER: 'DEMO_OWNER', OWNER_ROLE: 'BP', ENTITELED: 'DEMO_OWNER', ENTITLED_ROLE: 'BP', GR_DATE: '2026-01-01', GR_TIME: '10:00:00' },
 ]
 
-const form = { warehouse: '1111', postingDate: '2026-12-09', doNotPostDataInERP: false }
+const form = { warehouse: '0001', postingDate: '2026-01-15', doNotPostDataInERP: false }
 
 describe('stock upload parsing', () => {
   it('parses CSV and preserves string identifiers', () => {
-    const csv = 'POSTYPE,HUIDENT,MATNR,QUAN\n1,001,,\n4,001,00182,5'
+    const csv = 'POSTYPE,HUIDENT,MATNR,QUAN\n1,001,,\n4,001,00042,5'
     const result = parseCsv(Buffer.from(csv), 'stock.csv')
     expect(result.sourceRows[0]?.HUIDENT).toBe('001')
-    expect(result.sourceRows[1]?.MATNR).toBe('00182')
+    expect(result.sourceRows[1]?.MATNR).toBe('00042')
   })
 
   it('parses XML rows without DTD entities', () => {
@@ -35,7 +35,7 @@ describe('stock upload parsing', () => {
   })
 
   it('parses XLSX text and numeric cells', () => {
-    const worksheet = XLSX.utils.json_to_sheet([{ POSTYPE: '1', HUIDENT: '001' }, { POSTYPE: '4', HUIDENT: '001', MATNR: '00182', QUAN: 5 }])
+    const worksheet = XLSX.utils.json_to_sheet([{ POSTYPE: '1', HUIDENT: '001' }, { POSTYPE: '4', HUIDENT: '001', MATNR: '00042', QUAN: 5 }])
     const workbook = XLSX.utils.book_new()
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Sheet1')
     const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' })
@@ -61,7 +61,7 @@ describe('source transformation and validation', () => {
   })
 
   it('normalizes YYYYMMDD goods receipt dates', () => {
-    expect(normalizeGoodsReceiptDate('20261130')).toBe('2026-11-30')
+    expect(normalizeGoodsReceiptDate('20260101')).toBe('2026-01-01')
   })
 
   it('normalizes HHmmss goods receipt times', () => {
@@ -79,7 +79,7 @@ describe('source transformation and validation', () => {
   it('preserves numeric identifiers as strings', () => {
     const payload = transformSourceRows(validRows, form)
     expect(payload.request.handlingUnits[0]?.reference).toBe('001')
-    expect(payload.request.handlingUnits[0]?.stockItems[0]?.product).toBe('00182')
+    expect(payload.request.handlingUnits[0]?.stockItems[0]?.product).toBe('00042')
   })
 
   it('rejects missing HU references', () => {
@@ -110,7 +110,9 @@ describe('OAuth and configuration protection', () => {
     vi.stubEnv('OAUTH_TOKEN_URL', 'https://oauth.example/token')
     vi.stubEnv('INITIAL_STOCK_UPLOAD_CLIENT_ID', 'client')
     vi.stubEnv('INITIAL_STOCK_UPLOAD_CLIENT_SECRET', 'secret')
-    vi.stubEnv('STOCK_UPLOAD_URL', 'https://sap.example/initial-stock/')
+    vi.stubEnv('STOCK_UPLOAD_URL', 'https://cap.example/initial-stock/uploadInitialStock')
+    vi.stubEnv('VALIDATE_UPLOAD_URL', 'https://cap.example/initial-stock/validateUpload')
+    vi.stubEnv('VALIDATE_UPLOAD_IN_SAP_URL', 'https://cap.example/initial-stock/validateUploadInSAP')
     clearCachedToken()
   })
 
@@ -125,8 +127,9 @@ describe('OAuth and configuration protection', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it('requires an explicit qualified posting fixture', () => {
-    vi.stubEnv('QUALIFIED_POSTING_FIXTURE_ID', '')
-    expect(getServerConfig().qualifiedPostingFixtureId).toBeNull()
+  it('posting is disabled by default without any fixture setting', () => {
+    vi.stubEnv('STOCK_UPLOAD_POSTING_ENABLED', '')
+    expect(getServerConfig().postingEnabled).toBe(false)
+    expect(getServerConfig().maxUploadSizeBytes).toBe(10 * 1024 * 1024)
   })
 })

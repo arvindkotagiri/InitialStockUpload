@@ -11,7 +11,7 @@ export function validateStockUploadRequest(payload: StockUploadRequest): void {
   const details: ValidationDetail[] = []
   const request = payload.request
 
-  if (!/^\d+$/.test(request.warehouse)) {
+  if (!/^\d{1,4}$/.test(request.warehouse)) {
     details.push({ code: 'INVALID_WAREHOUSE', message: 'Warehouse must contain numeric characters only.', field: 'warehouse' })
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(request.postingDate)) {
@@ -22,7 +22,7 @@ export function validateStockUploadRequest(payload: StockUploadRequest): void {
       details.push({ code: 'INVALID_POSTING_DATE', message: 'Posting date is not a valid calendar date.', field: 'postingDate' })
     }
   }
-  if (request.erpPostingMode === 'EWM_ONLY') {
+  if (request.erpPostingMode === 'EWM_ONLY' && request.mode === 'POST') {
     details.push({ code: 'EWM_ONLY_NOT_ENABLED', message: 'EWM-only posting is not live enabled.', field: 'erpPostingMode' })
   }
   if (request.mode !== 'VALIDATE' && request.mode !== 'POST') {
@@ -34,6 +34,8 @@ export function validateStockUploadRequest(payload: StockUploadRequest): void {
   }
 
   for (const hu of request.handlingUnits) {
+    if (!hu.storageBin || !hu.packagingMaterial) details.push({ code: 'HU_FIELDS_REQUIRED', message: 'Storage bin and packaging material are required.' })
+    if (!hu.stockItems.length || hu.stockItems.length > 1000) details.push({ code: 'STOCK_ROW_LIMIT', message: 'Use 1 through 1000 stock entries in one HU.' })
     if (!hu.reference) details.push({ code: 'MISSING_REFERENCE', message: 'Handling Unit reference is required.', sourceRow: hu.sourceRow, field: 'reference' })
     if (!maxLength(hu.reference, 20)) details.push({ code: 'FIELD_TOO_LONG', message: 'Reference exceeds 20 characters.', sourceRow: hu.sourceRow, field: 'reference' })
     if (!hu.topReference || hu.topReference !== hu.reference) {
@@ -43,7 +45,7 @@ export function validateStockUploadRequest(payload: StockUploadRequest): void {
       details.push({ code: 'NESTED_HU_NOT_QUALIFIED', message: 'Nested Handling Units are not qualified.', sourceRow: hu.sourceRow, field: 'parentReference' })
     }
     if (!hu.huType) details.push({ code: 'MISSING_HU_TYPE', message: 'HU type is required.', sourceRow: hu.sourceRow, field: 'huType' })
-    if (!maxLength(hu.huType, 255)) details.push({ code: 'FIELD_TOO_LONG', message: 'HU type exceeds the expected length.', sourceRow: hu.sourceRow, field: 'huType' })
+    if (!maxLength(hu.huType, 4)) details.push({ code: 'FIELD_TOO_LONG', message: 'HU type must not exceed four characters.', sourceRow: hu.sourceRow, field: 'huType' })
     if (!maxLength(hu.storageBin, 18)) details.push({ code: 'FIELD_TOO_LONG', message: 'Storage bin exceeds 18 characters.', sourceRow: hu.sourceRow, field: 'storageBin' })
     if (!maxLength(hu.packagingMaterial, 40)) details.push({ code: 'FIELD_TOO_LONG', message: 'Packaging material exceeds 40 characters.', sourceRow: hu.sourceRow, field: 'packagingMaterial' })
 
@@ -73,7 +75,7 @@ export function validateStockUploadRequest(payload: StockUploadRequest): void {
       if (!item.entitledParty || item.entitledParty.length > 10) details.push({ code: 'INVALID_ENTITLED_PARTY', message: 'Entitled party is required and must not exceed 10 characters.', sourceRow: item.sourceRow, field: 'entitledParty' })
       if (item.entitledRole !== 'BP') details.push({ code: 'INVALID_ENTITLED_ROLE', message: 'Entitled role must be BP.', sourceRow: item.sourceRow, field: 'entitledRole' })
 
-      if (item.batch && item.batch.length > 255) details.push({ code: 'FIELD_TOO_LONG', message: 'Batch exceeds the expected length.', sourceRow: item.sourceRow, field: 'batch' })
+      if (item.batch && item.batch.length > 10) details.push({ code: 'FIELD_TOO_LONG', message: 'Batch exceeds the expected length.', sourceRow: item.sourceRow, field: 'batch' })
       if (item.goodsReceiptDate) {
         const datePattern = /^\d{4}-\d{2}-\d{2}$/
         if (!datePattern.test(item.goodsReceiptDate)) {

@@ -8,3 +8,11 @@ coverage/
 !.env.example
 .DS_Store
 .vscode/
+
+# Private receipts and submission journal (never commit business payloads)
+.data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+playwright-report/
+test-results/

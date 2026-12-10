@@ -18,7 +18,7 @@ function value(row: SourceRow, field: string): string {
 }
 
 function sourceRow(row: SourceRow): string {
-  const raw = row.__sourceRow
+  const raw = value(row, 'ROW') || row.__sourceRow
   return raw == null ? '' : String(raw)
 }
 
@@ -46,7 +46,7 @@ export function normalizeGoodsReceiptDate(value: string): string {
 
 export function normalizeHuType(value: string): string {
   const trimmed = value.trim()
-  return /^\d$/.test(trimmed) ? trimmed.padStart(4, '0') : trimmed
+  return /^\d{1,4}$/.test(trimmed) ? trimmed.padStart(4, '0') : trimmed
 }
 
 export function normalizeGoodsReceiptTime(value: string): string {
@@ -71,6 +71,7 @@ export function transformSourceRows(rows: SourceRow[], input: StockUploadFormInp
     throw new StockUploadError(400, 'NO_SOURCE_ROWS', 'The uploaded file contains no source rows.')
   }
 
+  if (rows.length > 1001) throw new StockUploadError(400, 'SOURCE_ROW_LIMIT', 'Use one HU and at most 1000 stock rows.')
   const details: ValidationDetail[] = []
   const handlingUnits = new Map<string, HandlingUnit>()
 
@@ -81,6 +82,8 @@ export function transformSourceRows(rows: SourceRow[], input: StockUploadFormInp
     for (const [column, raw] of Object.entries(row)) {
       const field = normalizedKey(column)
       if (field === '__SOURCEROW') continue
+      const mapped = new Set(['POSTYPE','MATNR','OWNER','OWNER_ROLE','BATCH','CAT','ENTITELED','ENTITLED_ROLE','QUAN','UNIT','HUTYP','LGPLA','GR_DATE','GR_TIME','PMAT','HUIDENT','PARHUIDENT','TOPHUIDENT','ROW'])
+      if (!mapped.has(field) && !UNSUPPORTED_COLUMNS.has(field) && raw != null && String(raw).trim() !== '') details.push({ code: 'UNKNOWN_COLUMN', message: 'Unknown populated column; correct its name rather than discarding it.', sourceRow: rowNumber, field })
       if (UNSUPPORTED_COLUMNS.has(field) && raw != null && String(raw).trim() !== '') {
         if (field === 'EXTNO') {
           details.push({ code: 'EXTERNAL_NUMBER_UNQUALIFIED', message: 'External-number handling unit posting is not qualified and was rejected.', sourceRow: rowNumber, field })
@@ -129,6 +132,10 @@ export function transformSourceRows(rows: SourceRow[], input: StockUploadFormInp
       } else if (!handlingUnits.has(huIdent)) {
         details.push({ code: 'MISSING_HU_REFERENCE', message: 'The stock row references a Handling Unit that was not found.', sourceRow: rowNumber, field: 'HUIDENT' })
       } else {
+        const root = handlingUnits.get(huIdent)!
+        if ((value(row, 'TOPHUIDENT') && value(row, 'TOPHUIDENT') !== root.topReference) || value(row, 'PARHUIDENT')) {
+          details.push({ code: 'INCONSISTENT_STOCK_PARENT', message: 'Stock ancestry must match its root HU.', sourceRow: rowNumber, field: 'TOPHUIDENT' })
+        }
         const stockItem: StockItem = {
           sourceRow: rowNumber,
           product: value(row, 'MATNR'),
@@ -149,6 +156,9 @@ export function transformSourceRows(rows: SourceRow[], input: StockUploadFormInp
       details.push({ code: 'INVALID_POSTYPE', message: 'POSTYPE must be 1 or 4.', sourceRow: rowNumber, field: 'POSTYPE' })
     }
   }
+
+  const ids = rows.map(sourceRow)
+  if (new Set(ids).size !== ids.length) details.push({ code: 'DUPLICATE_SOURCE_ROW', message: 'Source ROW identifiers must be unique.' })
 
   if (handlingUnits.size === 0) {
     details.push({ code: 'NO_HANDLING_UNIT', message: 'At least one POSTYPE 1 Handling Unit is required.' })
