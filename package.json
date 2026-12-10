@@ -1,0 +1,12 @@
+{
+  "name": "initial-stock-upload",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -n client,server -c orange,cyan \"npm run dev --prefix client\" \"npm run dev --prefix server\"",
+    "build": "npm run build --prefix client && npm run build --prefix server",
+    "start": "concurrently -n client,server -c orange,cyan \"npm run dev --prefix client\" \"npm run start --prefix server\""
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}
